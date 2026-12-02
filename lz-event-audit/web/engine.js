@@ -305,3 +305,6 @@ export function deltaForOneEvent(model, halo = DEFAULT_HALO, det = DEFAULT_DET, 
   }
   return 0.5 * (a + b);
 }
+
+// Pieces the live map (map-engine.js) builds on; exported as they are, nothing here changed.
+export { etaConsts, etaFast, helmFF2, couplingWeight, vEarthSamples, grid, C_KMS, AMU_GEV, SQRT_2PI };

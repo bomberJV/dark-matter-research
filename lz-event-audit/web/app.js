@@ -7,6 +7,15 @@ const $ = (s) => document.querySelector(s);
 const COL = { mint: '#66d9cb', peach: '#ffb784', ink: '#edf0e4', muted: '#a5b8aa', line: '#34473a', red: '#d06a6a', bg: '#0d150f' };
 const OPTS = { n: 1200, nTime: 24 };
 
+// Preview switches for the removals of hub #538, so each can be judged on its own:
+//   ?full=map      the map worked out live for the halo and detector the controls say (map-engine.js),
+//                  drawn smoothly, instead of map.json's 40 × 90 blocks for the common halo
+//   ?full=density  the device's own pixel density, instead of at most 2 pixels per CSS pixel
+//   ?full=all      both; ?full=map,density names them one by one
+const FULL = new URLSearchParams(location.search).get('full') || '';
+const full = (row) => FULL.split(',').some((x) => x === row || x === 'all');
+const FULL_MAP = full('map');
+
 const state = {
   bench: 'rodd-higgsino', m: 1100, delta: 377, coupling: 'QW', norm: 'one', sigma: 7.3e-39,
   rho: 0.3, vesc: 544, v0: 238, vE: 250.2, time: 'avg', escale: 1, sbHi: 590, logy: false,
@@ -118,6 +127,7 @@ function writeUrl() {
   if (state.time !== 'avg') q.set('t', state.time);
   if (state.escale !== 1) q.set('es', state.escale);
   if (state.sbHi !== 590) q.set('sb', state.sbHi);
+  if (FULL) q.set('full', FULL);
   history.replaceState(null, '', `${location.pathname}?${q}`);
 }
 function readUrl() {
@@ -161,6 +171,7 @@ function render() {
   try { r = compute(); } catch (e) { console.error(e); $('#verdict').textContent = 'Computation failed for this point.'; return; }
   last = r;
   drawSpectrum(r);
+  requestLiveMap();
   drawMap();
   fillReadouts(r);
 }
@@ -233,12 +244,17 @@ function verdict(p, T) {
 }
 
 // ---------- drawing ----------
+// Pixels per CSS pixel: at most 2, or the device's own with ?full=density (kept under 16 million pixels).
+function canvasDensity(w, h) {
+  const dpr = window.devicePixelRatio || 1;
+  return full('density') ? Math.max(1, Math.min(dpr, Math.sqrt(16e6 / Math.max(1, w * h)))) : Math.min(dpr, 2);
+}
 function setupCanvas(cv) {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const w = cv.clientWidth, h = cv.clientHeight;
+  const dpr = canvasDensity(w, h);
   cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
   const c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, w, h);
-  return { c, w, h };
+  return { c, w, h, dpr };
 }
 
 function drawSpectrum(r) {
@@ -327,27 +343,84 @@ function viridis(t) {
 }
 const MAP_GEOM = { L: 62, R: 70, T: 16, B: 46 };
 
+// ---------- live map (?full=map) ----------
+let liveGrid = null, liveMap = null, liveKey = '', heat = null;
+const LUT = new Uint32Array(1024);       // viridis, packed as the canvas wants it (little-endian RGBA)
+for (let i = 0; i < 1024; i++) { const [r, g, b] = viridis(1 - i / 1023); LUT[i] = (255 << 24) | (b << 16) | (g << 8) | r; }
+const NO_RECOILS = (255 << 24) | (0x08 << 16) | (0x0b << 8) | 0x07;   // #070b08, as in the blocks
+
+// One pixel of the plot per pixel of the screen: the value is bilinear between the four nearest
+// nodes (leaving out nodes with no recoils), and the edge of the map is where the interpolated
+// reach (km/s of speed to spare) crosses zero, so it is smooth too.
+function buildHeat(grid, pw, ph) {
+  const { nm, nd, z, margin } = grid;
+  const cv = document.createElement('canvas'); cv.width = pw; cv.height = ph;
+  const img = new ImageData(pw, ph), px = new Uint32Array(img.data.buffer);
+  const cj = new Int32Array(pw), cf = new Float32Array(pw);
+  for (let x = 0; x < pw; x++) { const f = (x + 0.5) / pw * (nm - 1), j = Math.min(Math.floor(f), nm - 2); cj[x] = j; cf[x] = f - j; }
+  const k = 1023 / 12;
+  for (let y = 0; y < ph; y++) {
+    const f = (1 - (y + 0.5) / ph) * (nd - 1), i = Math.min(Math.floor(f), nd - 2), fy = f - i, r0 = i * nm, r1 = r0 + nm;
+    for (let x = 0; x < pw; x++) {
+      const j = cj[x], fx = cf[x], a = r0 + j, b = a + 1, c2 = r1 + j, d = c2 + 1;
+      const w00 = (1 - fx) * (1 - fy), w01 = fx * (1 - fy), w10 = (1 - fx) * fy, w11 = fx * fy;
+      if (w00 * margin[a] + w01 * margin[b] + w10 * margin[c2] + w11 * margin[d] <= 0) { px[y * pw + x] = NO_RECOILS; continue; }
+      let s = 0, v = 0;
+      if (z[a] === z[a]) { s += w00; v += w00 * z[a]; }
+      if (z[b] === z[b]) { s += w01; v += w01 * z[b]; }
+      if (z[c2] === z[c2]) { s += w10; v += w10 * z[c2]; }
+      if (z[d] === z[d]) { s += w11; v += w11 * z[d]; }
+      px[y * pw + x] = LUT[s > 0 ? Math.round(v / s * k) : 1023];
+    }
+  }
+  cv.getContext('2d').putImageData(img, 0, 0);
+  return cv;
+}
+
+// Asks the worker for the map of the current halo and detector when either has changed.
+function requestLiveMap() {
+  if (!FULL_MAP || !liveMap) return;
+  const key = [state.rho, state.v0, state.vesc, state.vE, state.time, state.escale, state.sbHi].join('|');
+  if (key === liveKey) return;
+  liveKey = key;
+  liveMap.request(haloFromState(), detFromState());
+}
+async function startLiveMap() {
+  if (!FULL_MAP) return;
+  try {
+    const { createLiveMap } = await import('./map-live.js');
+    liveMap = createLiveMap((grid) => { liveGrid = grid; drawMap(); });
+    requestLiveMap();
+  } catch (e) { console.error('The live map could not start; the precomputed map stays.', e); }
+}
+
 function drawMap() {
   if (!MAP) return;
   const cv = $('#map');
-  const { c, w, h } = setupCanvas(cv);
+  const { c, w, h, dpr } = setupCanvas(cv);
   const { L, R, T, B } = MAP_GEOM;
   const lm0 = Math.log10(MAP.m[0]), lm1 = Math.log10(MAP.m[MAP.m.length - 1]);
   const d0 = MAP.delta[0], d1 = MAP.delta[MAP.delta.length - 1];
   const X = (m) => L + (Math.log10(m) - lm0) / (lm1 - lm0) * (w - L - R);
   const Y = (d) => h - B - (d - d0) / (d1 - d0) * (h - T - B);
-  // Heatmap cells
+  // Heatmap: the live grid, smoothly interpolated, where ?full=map has one; otherwise map.json's cells
   const nm = MAP.m.length, nd = MAP.delta.length;
-  for (let i = 0; i < nd; i++) {
-    for (let j = 0; j < nm; j++) {
-      const v = MAP.dchi2[i][j];
-      const xa = j === 0 ? X(MAP.m[0]) : (X(MAP.m[j - 1]) + X(MAP.m[j])) / 2;
-      const xb = j === nm - 1 ? X(MAP.m[nm - 1]) : (X(MAP.m[j]) + X(MAP.m[j + 1])) / 2;
-      const ya = i === nd - 1 ? Y(d1) : (Y(MAP.delta[i]) + Y(MAP.delta[i + 1])) / 2;
-      const yb = i === 0 ? Y(d0) : (Y(MAP.delta[i - 1]) + Y(MAP.delta[i])) / 2;
-      if (v === null) c.fillStyle = '#070b08';
-      else { const [r, g, b2] = viridis(1 - Math.min(v, 12) / 12); c.fillStyle = `rgb(${r},${g},${b2})`; }
-      c.fillRect(xa, ya, xb - xa + 0.6, yb - ya + 0.6);
+  if (FULL_MAP && liveGrid) {
+    const pw = Math.max(1, Math.round((w - L - R) * dpr)), ph = Math.max(1, Math.round((h - T - B) * dpr));
+    if (!heat || heat.grid !== liveGrid || heat.pw !== pw || heat.ph !== ph) heat = { grid: liveGrid, pw, ph, canvas: buildHeat(liveGrid, pw, ph) };
+    c.drawImage(heat.canvas, L, T, w - L - R, h - T - B);
+  } else {
+    for (let i = 0; i < nd; i++) {
+      for (let j = 0; j < nm; j++) {
+        const v = MAP.dchi2[i][j];
+        const xa = j === 0 ? X(MAP.m[0]) : (X(MAP.m[j - 1]) + X(MAP.m[j])) / 2;
+        const xb = j === nm - 1 ? X(MAP.m[nm - 1]) : (X(MAP.m[j]) + X(MAP.m[j + 1])) / 2;
+        const ya = i === nd - 1 ? Y(d1) : (Y(MAP.delta[i]) + Y(MAP.delta[i + 1])) / 2;
+        const yb = i === 0 ? Y(d0) : (Y(MAP.delta[i - 1]) + Y(MAP.delta[i])) / 2;
+        if (v === null) c.fillStyle = '#070b08';
+        else { const [r, g, b2] = viridis(1 - Math.min(v, 12) / 12); c.fillStyle = `rgb(${r},${g},${b2})`; }
+        c.fillRect(xa, ya, xb - xa + 0.6, yb - ya + 0.6);
+      }
     }
   }
   // Axes
@@ -454,6 +527,7 @@ async function main() {
   readUrl();
   wire();
   render();
+  startLiveMap();
 }
 
 main();

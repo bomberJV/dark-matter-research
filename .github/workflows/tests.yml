@@ -19,6 +19,7 @@ jobs:
         with:
           node-version: 22
       - run: node --test lz-event-audit/web/test_engine.mjs
+      - run: node --test lz-event-audit/web/test_map.mjs
 
   validate:
     name: Rate engine against published numbers

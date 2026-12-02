@@ -90,6 +90,11 @@ python web/build_benchmarks.py  # after rerunning audit.py
 python web/smoke_test.py http://localhost:8000/web/index.html   # headless check (needs playwright)
 ```
 
+Preview switches on the explorer's address (hub #538), each a change to the picture that waits for a decision:
+- `?full=map` works the fit-penalty map out live from `web/engine.js` for the halo and detector the controls say, on a 120 × 300 grid in a worker, and draws it smoothly. Without it the explorer draws `web/map.json` (40 × 90 values for the common halo). `web/map-engine.js` holds the fast per-point calculation; `node --test web/test_map.mjs` checks it against `map.json` and against `predict()`.
+- `?full=density` draws the canvases at the device's own pixel density instead of at most 2 pixels per CSS pixel.
+- `?full=all` turns on both, and `?full=map,density` names them one by one.
+
 ## Reproduce
 
 ```
