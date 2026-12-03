@@ -1,8 +1,10 @@
+// ?full=density (hub #538): the device's own pixel density instead of at most 2 pixels per CSS pixel.
+const FULL_DENSITY=/[?&]full=(?:[^&#]*,)?(?:density|all)(?:[,&#]|$)/.test(location.search);
 const canvas=document.querySelector('#curve-canvas'),select=document.querySelector('#galaxy'),status=document.querySelector('#curve-status');
 let curves=null,pointer=null;
 const colors={NFW:'#66d9cb',Burkert:'#ffb784',baryonic:'#a5b8aa'};
 function draw(){
- if(!curves)return;const a=curves[select.value],dpr=Math.min(devicePixelRatio||1,2),w=canvas.clientWidth,h=canvas.clientHeight;
+ if(!curves)return;const a=curves[select.value],w=canvas.clientWidth,h=canvas.clientHeight,dpr=Math.min(devicePixelRatio||1,FULL_DENSITY?Math.sqrt(16e6/Math.max(1,w*h)):2);
  canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);const c=canvas.getContext('2d');c.scale(dpr,dpr);c.clearRect(0,0,w,h);
  const L=50,R=15,T=15,B=45,xmax=Math.max(...a.r)*1.03,ymax=Math.max(...a.v.map((v,i)=>v+a.err[i]),...a.predictions.NFW,...a.predictions.Burkert)*1.08;
  const X=x=>L+x/xmax*(w-L-R),Y=y=>h-B-y/ymax*(h-T-B);
